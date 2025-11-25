@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Dubai Traffic Incidents</title>
+
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+<script src="https://d3js.org/d3.v7.min.js"></script>
+
+<style>
+  body {
+    font-family: "Inter", sans-serif;
+    background: #f7f7f7;
+    color: #222;
+    margin: 15px;
+  }
+
+  h1 {
+    text-align: center;
+    font-size: 30px;
+    margin-bottom: 20px;
+    color: #333;
+  }
+
+  #grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-row-gap: 25px;
+    grid-column-gap: 25px;
+    max-width: 1350px;
+    margin: 0 auto;
+  }
+
+  .chartBox {
+    background: white;
+    padding: 10px;
+    border: 1px solid #ccc;
+    border-radius: 12px;
+
+    /* 🔥 CENTER VISUALIZATIONS INSIDE THE BOX */
+    display: flex;
+    flex-direction: column;
+    align-items: center;     /* horizontal */
+    justify-content: center; /* vertical */
+  }
+
+  .chartBox h3 {
+    text-align: center;
+    font-size: 18px;
+    margin: 5px 0 10px 0;
+  }
+
+  /* 🔥 CENTER SVGs INSIDE THEIR CONTAINERS */
+  #treemap, #heatmap, #radial, #boxplot {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+  }
+
+  svg {
+    background: #fff;
+    border-radius: 12px;
+  }
+
+  .tooltip {
+    position: absolute;
+    background: #fff;
+    border: 1px solid #ccc;
+    padding: 6px 10px;
+    border-radius: 5px;
+    visibility: hidden;
+    pointer-events: none;
+    font-size: 13px;
+    box-shadow: 0 0 6px rgba(0,0,0,0.15);
+    z-index: 9999;
+  }
+
+  .dashed {
+    stroke: black;
+    stroke-width: 2;
+    stroke-dasharray: 6,4;
+  }
+</style>
+</head>
+
+<body>
+
+<h1>Dubai Traffic Incidents</h1>
+
+<div id="grid">
+
+  <div class="chartBox">
+    <h3>Accident Type Treemap</h3>
+    <div id="treemap"></div>
+  </div>
+
+  <div class="chartBox">
+    <h3>Month × Day Heatmap</h3>
+    <div id="heatmap"></div>
+    <div id="heatLegend"></div>
+  </div>
+
+  <div class="chartBox">
+    <h3 id="radialTitle">Hourly Radial Chart</h3>
+    <div id="radial"></div>
+  </div>
+
+  <div class="chartBox">
+    <h3 id="boxplotTitle">Hourly Accident Boxplot</h3>
+    <div id="boxplot"></div>
+  </div>
+
+</div>
+
+<div id="tooltip" class="tooltip"></div>
+
+<script>
+/* ================= HELPER ================= */
+const CSV_URL="https://raw.githubusercontent.com/sheriefAbdallah/CS318/refs/heads/main/Traffic_Incidents.csv";
+const monthNames=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+function hourLabel(h){
+  const ampm=h>=12?"PM":"AM";
+  let hr=h%12; if(hr===0) hr=12;
+  return hr+" "+ampm;
+}
+
+function parseDate(str){
+  const[d,t]=str.split(" ");
+  const[day,month,year]=d.split("/").map(Number);
+  const[hh,mm,ss]=t.split(":").map(Number);
+  return new Date(year,month-1,day,hh,mm,ss);
+}
+
+let selectedCategory=null;
+
+/* ================= LOAD DATA ================= */
+d3.csv(CSV_URL).then(raw=>{
+
+  raw.forEach(d=>{
+    const dt=parseDate(d.acci_time);
+    d.hour=dt.getHours();
+    d.month=dt.getMonth();
+    d.day=dt.getDate();
+    d.category=d.acci_name?.split(" ")[0]||"Other";
+  });
+
+  const data=raw;
+
+  const freq=d3.rollup(raw,v=>v.length,d=>d.category);
+  const allCats=Array.from(freq.keys());
+
+  const color = d3.scaleOrdinal()
+    .domain(allCats)
+    .range([
+      "#4E79A7","#F28E2B","#59A14F","#E15759","#76B7B2",
+      "#EDC948","#B07AA1","#9C755F","#BAB0AC"
+    ]);
+
+  drawTreemap(data,allCats,color);
+  drawHeatmap(data);
+  drawRadial(data, "Hourly Radial Chart — All Accidents");
+  drawBoxplot(data, "Hourly Accident Boxplot — All Accidents");
+});
+
+/* ================= TREEMAP ================= */
+function drawTreemap(data,cats,color){
+  d3.select("#treemap").html("");
+  const w=440,h=280;
+  const tooltip=d3.select("#tooltip");
+
+  const grp=d3.rollup(data,v=>v.length,d=>d.category);
+  const root=d3.hierarchy([null,new Map(grp.entries())],([,v])=>v instanceof Map?[...v]:null)
+    .sum(([k,v])=>v);
+
+  d3.treemap().size([w,h]).padding(2)(root);
+
+  const svg=d3.select("#treemap").append("svg")
+    .attr("width",w)
+    .attr("height",h);
+
+  const g=svg.selectAll("g").data(root.leaves())
+    .enter().append("g")
+    .attr("transform",d=>`translate(${d.x0},${d.y0})`)
+    .style("cursor","pointer");
+
+  g.append("rect")
+    .attr("fill",d=>color(d.data[0]))
+    .attr("width",0)
+    .attr("height",0)
+    .transition().duration(600)
+    .attr("width",d=>d.x1-d.x0)
+    .attr("height",d=>d.y1-d.y0);
+
+  g.append("text")
+    .attr("x",8).attr("y",18)
+    .style("font-size","12px")
+    .style("font-weight","600")
+    .text(d=>{
+      const area=(d.x1-d.x0)*(d.y1-d.y0);
+      return area>3500?d.data[0]:"";
+    });
+
+  g.on("mousemove",(ev,d)=>{
+    tooltip.style("visibility","visible")
+      .style("top",ev.pageY+12+"px")
+      .style("left",ev.pageX+12+"px")
+      .html(`<strong>${d.data[0]}</strong><br>${d.data[1]} accidents`);
+  })
+  .on("mouseleave",()=>tooltip.style("visibility","hidden"))
+  .on("click",(ev,d)=>{
+    selectedCategory=d.data[0];
+    const filtered=data.filter(x=>x.category===selectedCategory);
+
+    drawHeatmap(filtered);
+    drawRadial(filtered, `Hourly Radial Chart — ${selectedCategory}`);
+    drawBoxplot(filtered, `Hourly Accident Boxplot — ${selectedCategory}`);
+
+    svg.selectAll("rect").attr("stroke", null);
+    d3.select(ev.currentTarget).select("rect")
+      .attr("stroke","black")
+      .attr("stroke-width",3);
+  });
+}
+
+/* ================= HEATMAP ================= */
+function drawHeatmap(filtered){
+  d3.select("#heatmap").html("");
+  d3.select("#heatLegend").html("");
+
+  const w=440,h=280,cell=14;
+  const tooltip=d3.select("#tooltip");
+
+  const svg=d3.select("#heatmap").append("svg")
+    .attr("width",w)
+    .attr("height",h);
+
+  const offsetX = 20;
+
+  const counts=d3.rollups(filtered,v=>v.length,d=>d.month,d=>d.day);
+  const table=[];
+
+  for(let m=0;m<12;m++){
+    for(let day=1;day<=31;day++){
+      const v=counts.find(c=>c[0]===m)?.[1]?.find(x=>x[0]==day)?.[1]||0;
+      table.push({month:m, day, count:v});
+    }
+  }
+
+  const max=d3.max(table,d=>d.count);
+
+  const color = d3.scaleLinear()
+    .domain([0, max*0.5, max])
+    .range(["#E0F2F1", "#76B7B2", "#1B3A57"]);
+
+  svg.selectAll("rect")
+    .data(table)
+    .enter()
+    .append("rect")
+    .attr("x",d=>d.day*cell + offsetX)
+    .attr("y",d=>d.month*cell + 45)
+    .attr("width",cell-1)
+    .attr("height",cell-1)
+    .attr("fill",d=>color(d.count))
+    .on("mousemove",(ev,d)=>{
+      tooltip.style("visibility","visible")
+        .style("top",ev.pageY+10+"px")
+        .style("left",ev.pageX+10+"px")
+        .html(`Month: ${monthNames[d.month]}
+               <br>Day: ${d.day}
+               <br>Accidents: ${d.count}`);
+    })
+    .on("mouseleave",()=>tooltip.style("visibility","hidden"))
+    .on("click",(ev,d)=>{
+      const filteredDay = filtered.filter(x=>x.month===d.month && x.day===d.day);
+
+      drawRadial(filteredDay, `${selectedCategory || "All"} — ${monthNames[d.month]} ${d.day}`);
+      drawBoxplot(filteredDay, `${selectedCategory || "All"} — ${monthNames[d.month]} ${d.day}`);
+
+      svg.selectAll("rect").attr("stroke", null);
+      d3.select(ev.currentTarget).attr("stroke","black").attr("stroke-width",2);
+    });
+
+  svg.append("text")
+    .attr("x", w/2)
+    .attr("y", 28)
+    .style("text-anchor","middle")
+    .style("font-size","13px")
+    .text("Day of Month");
+
+  svg.append("text")
+    .attr("x", -h/2 + 45)
+    .attr("y", 12)
+    .style("text-anchor","middle")
+    .attr("transform","rotate(-90)")
+    .style("font-size","13px")
+    .text("Month of Year");
+
+  const legend=d3.select("#heatLegend")
+    .append("svg")
+    .attr("width",300)
+    .attr("height",35);
+
+  const defs=legend.append("defs");
+  const gradient=defs.append("linearGradient")
+    .attr("id","heatGradient")
+    .attr("x1","0%").attr("x2","100%");
+
+  gradient.append("stop").attr("offset","0%").attr("stop-color","#E0F2F1");
+  gradient.append("stop").attr("offset","50%").attr("stop-color","#76B7B2");
+  gradient.append("stop").attr("offset","100%").attr("stop-color","#1B3A57");
+
+  legend.append("rect")
+    .attr("x",30).attr("y",8)
+    .attr("width",230).attr("height",12)
+    .style("fill","url(#heatGradient)")
+    .style("stroke","#ccc");
+
+  legend.append("text")
+    .attr("x",30).attr("y",30)
+    .style("font-size","11px")
+    .attr("text-anchor","middle")
+    .text("0");
+
+  legend.append("text")
+    .attr("x",260).attr("y",30)
+    .style("font-size","11px")
+    .attr("text-anchor","middle")
+    .text(max);
+}
+
+/* ================= RADIAL ================= */
+function drawRadial(filtered,titleText){
+  d3.select("#radial").html("");
+  const tooltip=d3.select("#tooltip");
+
+  const w=440,h=280;
+
+  const svg=d3.select("#radial").append("svg")
+    .attr("width",w)
+    .attr("height",h)
+    .append("g")
+    .attr("transform",`translate(${w/2},${h/2})`);
+
+  const hours=d3.rollups(filtered,v=>v.length,d=>d.hour);
+
+  const arr=[];
+  for(let i=0;i<24;i++){
+    arr.push({hour:i,count:hours.find(x=>x[0]===i)?.[1]||0});
+  }
+
+  const max=d3.max(arr,d=>d.count);
+  const inner=40, outer=110;
+
+  const angle=d3.scaleBand().domain(arr.map(d=>d.hour)).range([0,2*Math.PI]);
+  const radius=d3.scaleLinear().domain([0,max]).range([inner,outer]);
+
+  const color=d3.scaleLinear()
+    .domain([0,max])
+    .range(["#76B7B2","#1B3A57"]);
+
+  const arc=d3.arc()
+    .innerRadius(inner)
+    .outerRadius(d=>radius(d.count))
+    .startAngle(d=>angle(d.hour))
+    .endAngle(d=>angle(d.hour)+angle.bandwidth());
+
+  svg.selectAll("path")
+    .data(arr)
+    .enter()
+    .append("path")
+    .attr("fill",d=>color(d.count))
+    .attr("stroke","#fff")
+    .on("mousemove",(ev,d)=>{
+      tooltip.style("visibility","visible")
+        .style("top",ev.pageY+10+"px")
+        .style("left",ev.pageX+10+"px")
+        .html(`Hour: ${hourLabel(d.hour)}<br>Accidents: ${d.count}`);
+    })
+    .on("mouseleave",()=>tooltip.style("visibility","hidden"))
+    .transition()
+    .duration(800)
+    .attrTween("d",function(d){
+      const i=d3.interpolate(inner,radius(d.count));
+      return t=>arc.innerRadius(inner).outerRadius(i(t))(d);
+    });
+
+  svg.selectAll("text")
+    .data(arr)
+    .enter()
+    .append("text")
+    .attr("text-anchor","middle")
+    .attr("font-size","10px")
+    .attr("x",d=>Math.cos(angle(d.hour)-Math.PI/2)*(outer+15))
+    .attr("y",d=>Math.sin(angle(d.hour)-Math.PI/2)*(outer+15))
+    .text(d=>hourLabel(d.hour));
+
+  d3.select("#radialTitle").text(titleText);
+}
+
+/* ================= BOXPLOT ================= */
+function drawBoxplot(filtered, title="Hourly Accident Boxplot") {
+  d3.select("#boxplot").html("");
+  d3.select("#boxplotTitle").text(title);
+
+  const tooltip = d3.select("#tooltip");
+
+  const w = 440, h = 280;
+
+  const svg = d3.select("#boxplot")
+    .append("svg")
+    .attr("width", w)
+    .attr("height", h)
+    .append("g")
+    .attr("transform", "translate(60,20)");
+
+  const hours = filtered.map(d => d.hour);
+  const sorted = hours.slice().sort(d3.ascending);
+
+  if (sorted.length === 0) return;
+
+  const q1 = d3.quantileSorted(sorted, 0.25);
+  const median = d3.quantileSorted(sorted, 0.5);
+  const q3 = d3.quantileSorted(sorted, 0.75);
+  const iqr = q3 - q1;
+
+  const lowerFence = q1 - 1.5 * iqr;
+  const upperFence = q3 + 1.5 * iqr;
+
+  const whiskerMin = d3.min(sorted.filter(v => v >= lowerFence));
+  const whiskerMax = d3.max(sorted.filter(v => v <= upperFence));
+
+  const outliers = sorted.filter(v => v < lowerFence || v > upperFence);
+
+  const x = d3.scaleBand().domain(["Hours"]).range([0, w - 160]).padding(0.5);
+  const y = d3.scaleLinear().domain([0, 23]).range([h - 90, 0]);
+
+  const boxX = x("Hours") + x.bandwidth() / 2;
+
+  svg.append("line")
+    .attr("class", "dashed")
+    .attr("x1", boxX)
+    .attr("x2", boxX)
+    .attr("y1", y(whiskerMin))
+    .attr("y2", y(q1));
+
+  svg.append("line")
+    .attr("class", "dashed")
+    .attr("x1", boxX)
+    .attr("x2", boxX)
+    .attr("y1", y(q3))
+    .attr("y2", y(whiskerMax));
+
+  svg.append("line")
+    .attr("x1", boxX - 12)
+    .attr("x2", boxX + 12)
+    .attr("y1", y(whiskerMin))
+    .attr("y2", y(whiskerMin))
+    .attr("stroke", "black");
+
+  svg.append("line")
+    .attr("x1", boxX - 12)
+    .attr("x2", boxX + 12)
+    .attr("y1", y(whiskerMax))
+    .attr("y2", y(whiskerMax))
+    .attr("stroke", "black");
+
+  svg.append("rect")
+    .attr("x", boxX - x.bandwidth() / 3)
+    .attr("y", y(q3))
+    .attr("width", x.bandwidth() / 1.5)
+    .attr("height", y(q1) - y(q3))
+    .attr("fill", "#80CBC4")
+    .attr("stroke", "#00897B");
+
+  svg.append("line")
+    .attr("x1", boxX - x.bandwidth() / 3)
+    .attr("x2", boxX + x.bandwidth() / 3)
+    .attr("y1", y(median))
+    .attr("y2", y(median))
+    .attr("stroke", "#004D40")
+    .attr("stroke-width", 3);
+
+  svg.selectAll("circle.outlier")
+    .data(outliers)
+    .enter()
+    .append("circle")
+    .attr("class", "outlier")
+    .attr("cx", boxX)
+    .attr("cy", d => y(d))
+    .attr("r", 4)
+    .attr("fill", "black");
+
+  svg.on("mousemove", ev => {
+    tooltip.style("visibility", "visible")
+      .style("top", ev.pageY + 10 + "px")
+      .style("left", ev.pageX + 10 + "px")
+      .html(`
+        <strong>Hour Distribution</strong><br>
+        Q1: ${q1.toFixed(2)}<br>
+        Median: ${median.toFixed(2)}<br>
+        Q3: ${q3.toFixed(2)}<br>
+        Min hour: ${whiskerMin}<br>
+        Max hour: ${whiskerMax}<br>
+        Outliers: ${outliers.join(", ") || "None"}
+      `);
+  })
+  .on("mouseleave",()=>tooltip.style("visibility","hidden"));
+
+  svg.append("g").call(d3.axisLeft(y));
+}
+
+</script>
+
+</body>
+</html>
